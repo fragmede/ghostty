@@ -121,7 +121,7 @@ _ghostty_deferred_init() {
             fi
         fi
 
-        builtin local mark1=$'%{\e]133;A;cl=line\a%}'
+        builtin local mark1=$'%{\e]133;A;cl=line;kill_region=1\a%}'
         if [[ -o prompt_percent ]]; then
             builtin typeset -g precmd_functions
             if [[ ${precmd_functions[-1]} == _ghostty_precmd ]]; then
@@ -212,6 +212,11 @@ _ghostty_deferred_init() {
     functions[_ghostty_precmd]+="
         _ghostty_report_pwd"
     _ghostty_report_pwd
+
+    # Bind kill-region to a private escape sequence so Ghostty can
+    # trigger it for selection-delete at the prompt. This allows
+    # selected text to be killed into the kill ring (Ctrl+Y to paste back).
+    builtin bindkey '\e[222~' kill-region 2>/dev/null
 
     if [[ "$GHOSTTY_SHELL_FEATURES" == *"title"* ]]; then
       # Enable terminal title changes, formatted for user-friendly display.
