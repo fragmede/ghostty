@@ -198,7 +198,7 @@ function __ghostty_precmd() {
     # Marks. We need to do fresh line (A) at the beginning of the prompt
     # since if the cursor is not at the beginning of a line, the terminal
     # will emit a newline.
-    PS1='\[\e]133;A;redraw=last;cl=line\a\]'$PS1'\[\e]133;B\a\]'
+    PS1='\[\e]133;A;redraw=last;cl=line;kill_region=1\a\]'$PS1'\[\e]133;B\a\]'
     PS2='\[\e]133;A;k=s\a\]'$PS2'\[\e]133;B\a\]'
 
     # Bash doesn't redraw the leading lines in a multiline prompt so
@@ -210,6 +210,11 @@ function __ghostty_precmd() {
       PS1="${PS1//$'\n'/$'\n'$__ghostty_mark}"
       PS1="${PS1//\\n/\\n$__ghostty_mark}"
     fi
+
+    # Bind kill-region to a private escape sequence so Ghostty can
+    # trigger it for selection-delete at the prompt. This allows
+    # selected text to be killed into the kill ring (Ctrl+Y to paste back).
+    builtin bind '"\e[222~": kill-region' 2>/dev/null
 
     # Cursor
     if [[ "$GHOSTTY_SHELL_FEATURES" == *"cursor"* ]]; then
@@ -237,7 +242,7 @@ function __ghostty_precmd() {
   fi
 
   # Fresh line and start of prompt.
-  builtin printf "\e]133;A;redraw=last;cl=line;aid=%s\a" "$BASHPID"
+  builtin printf "\e]133;A;redraw=last;cl=line;kill_region=1;aid=%s\a" "$BASHPID"
   _ghostty_executing=0
 }
 
