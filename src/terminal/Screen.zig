@@ -2958,6 +2958,95 @@ pub const PromptClickMove = struct {
     };
 };
 
+pub const PromptSelectionDelete = struct {
+    /// Arrow keys to move from cursor to leftmost selection bound.
+    to_left_bound: PromptClickMove,
+    /// Number of input cells from left bound to right bound of selection.
+    left_to_right: usize,
+    /// True if kill_region is available in the shell.
+    use_kill_region: bool,
+
+    pub const none = PromptSelectionDelete{
+        .to_left_bound = .zero,
+        .left_to_right = 0,
+        .use_kill_region = false,
+    };
+};
+
+/// Determine the inputs necessary to delete a selection within a
+/// prompt input area. Returns movement to selection start, count
+/// of input cells to delete, and whether kill-region is available.
+///
+/// The selection is clipped to the prompt's input area: only cells
+/// with `.input` semantic content are counted. If the selection
+/// doesn't overlap with input at all, returns `.none`.
+pub fn promptSelectionDelete(
+    self: *Screen,
+    sel: Selection,
+) PromptSelectionDelete {
+    // Must have cl= mode set (not none or click_events).
+    switch (self.semantic_prompt.click) {
+        .none, .click_events => return .none,
+        .cl => {},
+    }
+
+    // Must be at an input cell.
+    if (self.cursor.semantic_content != .input and
+        self.cursor.page_cell.semantic_content != .input) return .none;
+
+    // Get ordered (topological) selection bounds.
+    const sel_start = sel.start();
+    const sel_end = sel.end();
+    const left_pin = if (sel_start.before(sel_end)) sel_start else sel_end;
+    const right_pin = if (sel_start.before(sel_end)) sel_end else sel_start;
+
+    // Calculate arrows from cursor to left bound.
+    const to_left = self.promptClickLine(left_pin);
+
+    // Count input cells from left_pin to right_pin.
+    var del_count: usize = 0;
+    if (left_pin.eql(right_pin)) return .none;
+
+    var row_it = left_pin.rowIterator(.right_down, right_pin);
+    row_it: while (row_it.next()) |row_pin| {
+        const rac = row_pin.rowAndCell();
+        const cells = row_pin.node.data.getCells(rac.row);
+
+        // Determine start x for this row.
+        const is_left_row = row_pin.node == left_pin.node and
+            row_pin.y == left_pin.y;
+        const start_x: usize = if (is_left_row) left_pin.x else 0;
+
+        // Determine end x for this row.
+        const is_right_row = row_pin.node == right_pin.node and
+            row_pin.y == right_pin.y;
+        const end_x: usize = if (is_right_row) right_pin.x + 1 else cells.len;
+
+        const bounded_end = @min(end_x, cells.len);
+        if (start_x >= bounded_end) {
+            if (is_right_row) break;
+            continue;
+        }
+
+        for (cells[start_x..bounded_end]) |cell| {
+            if (cell.semantic_content == .input) del_count += 1;
+        }
+
+        if (is_right_row) break :row_it;
+
+        // Only follow soft-wrapped rows.
+        if (!rac.row.wrap) break;
+    }
+
+    if (del_count == 0) return .none;
+
+    return .{
+        .to_left_bound = to_left,
+        .left_to_right = del_count,
+        .use_kill_region = self.semantic_prompt.kill_region,
+    };
+}
+
 /// Determine the inputs necessary to move the cursor to the given
 /// click location within a prompt input area.
 ///
@@ -10355,4 +10444,137 @@ test "Screen: promptClickMove click right of input cursor on last char" {
 
     try testing.expectEqual(@as(usize, 1), result.right);
     try testing.expectEqual(@as(usize, 0), result.left);
+}
+
+test "Screen: promptSelectionDelete basic" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 20, .rows = 5, .max_scrollback = 0 });
+    defer s.deinit();
+
+    s.semantic_prompt.click = .{ .cl = .line };
+    s.semantic_prompt.kill_region = true;
+
+    // Write prompt "> " and input "hello"
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("hello");
+
+    // Cursor at start of input (column 2, the 'h')
+    s.cursorAbsolute(2, 0);
+
+    // Select "ell" (columns 3-5)
+    const sel_start = s.pages.pin(.{ .active = .{ .x = 3, .y = 0 } }).?;
+    const sel_end = s.pages.pin(.{ .active = .{ .x = 5, .y = 0 } }).?;
+    const sel = Selection.init(sel_start, sel_end, false);
+
+    const result = s.promptSelectionDelete(sel);
+    try testing.expectEqual(@as(usize, 3), result.left_to_right);
+    try testing.expectEqual(@as(usize, 1), result.to_left_bound.right);
+    try testing.expectEqual(@as(usize, 0), result.to_left_bound.left);
+    try testing.expect(result.use_kill_region);
+}
+
+test "Screen: promptSelectionDelete no overlap with input" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 20, .rows = 5, .max_scrollback = 0 });
+    defer s.deinit();
+
+    s.semantic_prompt.click = .{ .cl = .line };
+    s.semantic_prompt.kill_region = false;
+
+    // Write prompt "> " and input "hello"
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("hello");
+
+    // Cursor at start of input
+    s.cursorAbsolute(2, 0);
+
+    // Select only prompt area (columns 0-1)
+    const sel_start = s.pages.pin(.{ .active = .{ .x = 0, .y = 0 } }).?;
+    const sel_end = s.pages.pin(.{ .active = .{ .x = 1, .y = 0 } }).?;
+    const sel = Selection.init(sel_start, sel_end, false);
+
+    const result = s.promptSelectionDelete(sel);
+    try testing.expectEqual(PromptSelectionDelete.none, result);
+}
+
+test "Screen: promptSelectionDelete click mode none" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 20, .rows = 5, .max_scrollback = 0 });
+    defer s.deinit();
+
+    // click mode not set (none)
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("hello");
+    s.cursorAbsolute(2, 0);
+
+    const sel_start = s.pages.pin(.{ .active = .{ .x = 3, .y = 0 } }).?;
+    const sel_end = s.pages.pin(.{ .active = .{ .x = 5, .y = 0 } }).?;
+    const sel = Selection.init(sel_start, sel_end, false);
+
+    const result = s.promptSelectionDelete(sel);
+    try testing.expectEqual(PromptSelectionDelete.none, result);
+}
+
+test "Screen: promptSelectionDelete without kill_region" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 20, .rows = 5, .max_scrollback = 0 });
+    defer s.deinit();
+
+    s.semantic_prompt.click = .{ .cl = .line };
+    s.semantic_prompt.kill_region = false;
+
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("hello");
+    s.cursorAbsolute(2, 0);
+
+    const sel_start = s.pages.pin(.{ .active = .{ .x = 3, .y = 0 } }).?;
+    const sel_end = s.pages.pin(.{ .active = .{ .x = 5, .y = 0 } }).?;
+    const sel = Selection.init(sel_start, sel_end, false);
+
+    const result = s.promptSelectionDelete(sel);
+    try testing.expectEqual(@as(usize, 3), result.left_to_right);
+    try testing.expect(!result.use_kill_region);
+}
+
+test "Screen: promptSelectionDelete reversed selection" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 20, .rows = 5, .max_scrollback = 0 });
+    defer s.deinit();
+
+    s.semantic_prompt.click = .{ .cl = .line };
+    s.semantic_prompt.kill_region = true;
+
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("hello");
+    s.cursorAbsolute(2, 0);
+
+    // Selection in reverse order (end before start)
+    const sel_start = s.pages.pin(.{ .active = .{ .x = 5, .y = 0 } }).?;
+    const sel_end = s.pages.pin(.{ .active = .{ .x = 3, .y = 0 } }).?;
+    const sel = Selection.init(sel_start, sel_end, false);
+
+    const result = s.promptSelectionDelete(sel);
+    // Should still produce the same result as forward selection
+    try testing.expectEqual(@as(usize, 3), result.left_to_right);
+    try testing.expectEqual(@as(usize, 1), result.to_left_bound.right);
 }
