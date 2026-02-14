@@ -69,6 +69,12 @@ pub const Option = enum {
     // See: https://sw.kovidgoyal.net/kitty/shell-integration/#notes-for-shell-developers
     click_events,
 
+    // If true, the shell has bound kill-region (or equivalent) to a
+    // special key sequence. When set, Ghostty can use set-mark +
+    // kill-region to delete selected text at the prompt, preserving
+    // the kill ring for Ctrl+Y paste-back.
+    kill_region,
+
     // Not technically an option that can be set with k=v and only
     // present currently with command 'D' but its easier to just
     // parse it into our options.
@@ -83,6 +89,7 @@ pub const Option = enum {
             .redraw => Redraw,
             .special_key => bool,
             .click_events => bool,
+            .kill_region => bool,
             .exit_code => i32,
         };
     }
@@ -96,6 +103,7 @@ pub const Option = enum {
             .redraw => "redraw",
             .special_key => "special_key",
             .click_events => "click_events",
+            .kill_region => "kill_region",
 
             // special case, handled before ever calling key
             .exit_code => unreachable,
@@ -176,7 +184,7 @@ pub const Option = enum {
                     .last
                 else
                     null,
-                .special_key, .click_events => if (value.len == 1) switch (value[0]) {
+                .special_key, .click_events, .kill_region => if (value.len == 1) switch (value[0]) {
                     '0' => false,
                     '1' => true,
                     else => null,
@@ -952,6 +960,16 @@ test "Option.read click_events" {
     try testing.expect(Option.click_events.read("click_events=1").? == true);
     try testing.expect(Option.click_events.read("click_events=0").? == false);
     try testing.expect(Option.click_events.read("click_events=yes") == null);
+}
+
+test "Option.read kill_region" {
+    const testing = std.testing;
+    try testing.expect(Option.kill_region.read("kill_region=1").? == true);
+    try testing.expect(Option.kill_region.read("kill_region=0").? == false);
+    try testing.expect(Option.kill_region.read("kill_region=yes") == null);
+    try testing.expect(Option.kill_region.read("cl=line") == null);
+    try testing.expect(Option.kill_region.read("cl=line;kill_region=1").? == true);
+    try testing.expect(Option.kill_region.read("kill_region=1;cl=line;aid=42").? == true);
 }
 
 test "Option.read exit_code" {

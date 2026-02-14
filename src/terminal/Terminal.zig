@@ -1120,6 +1120,12 @@ pub fn semanticPrompt(
                 }
             }
 
+            // If the shell has bound kill-region to a special key sequence,
+            // record it so Ghostty can use it for selection-delete.
+            if (cmd.readOption(.kill_region)) |v| {
+                screen.semantic_prompt.kill_region = v;
+            }
+
             // The "aid" and "cl" options are also valid for this
             // command but we don't yet handle these in any meaningful way.
         },

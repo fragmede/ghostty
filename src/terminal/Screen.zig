@@ -105,9 +105,15 @@ pub const SemanticPrompt = struct {
     /// prompt is handling.
     click: SemanticClick,
 
+    /// Whether the shell has bound kill-region to a special key sequence.
+    /// When true, Ghostty can use set-mark + kill-region for selection
+    /// deletion at the prompt, preserving the kill ring.
+    kill_region: bool,
+
     pub const disabled: SemanticPrompt = .{
         .seen = false,
         .click = .none,
+        .kill_region = false,
     };
 
     pub const SemanticClick = union(enum) {
