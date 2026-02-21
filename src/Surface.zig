@@ -2658,6 +2658,11 @@ pub fn keyCallback(
         if (self.io.terminal.modes.get(.disable_keyboard)) return .consumed;
     }
 
+    // Check for selection-delete at prompt. Must happen before encodeKey
+    // (which would send the raw keypress) and before selection_clear_on_typing
+    // (which would lose the selection we need to calculate deletion).
+    if (try self.maybeSelectionDelete(event)) return .consumed;
+
     // If this input event has text, then we hide the mouse if configured.
     // We only do this on pressed events to avoid hiding the mouse when we
     // change focus due to a keybinding (i.e. switching tabs).
@@ -4262,6 +4267,96 @@ pub fn mouseButtonCallback(
     }
 
     return false;
+}
+
+/// Check if the current key event should trigger selection-delete at the prompt.
+/// When the user has selected text within prompt input and presses delete/backspace
+/// or types a printable character, this synthesizes the key sequences needed to
+/// delete the selected region (using kill-region if available, backspaces otherwise)
+/// and optionally inserts the typed character.
+///
+/// Returns true if the event was consumed by selection-delete.
+fn maybeSelectionDelete(self: *Surface, event: input.KeyEvent) !bool {
+    // Only handle press/repeat events, not releases
+    if (event.action == .release) return false;
+
+    // Must be delete, backspace, or have printable text
+    const is_delete = event.key == .delete or event.key == .backspace;
+    const has_text = event.utf8.len > 0;
+    if (!is_delete and !has_text) return false;
+
+    // Don't trigger with ctrl/alt/super modifiers (let those pass through)
+    if (event.mods.ctrl or event.mods.alt or event.mods.super) return false;
+
+    self.renderer_state.mutex.lock();
+    defer self.renderer_state.mutex.unlock();
+    const t: *terminal.Terminal = self.renderer_state.terminal;
+    const screen: *terminal.Screen = t.screens.active;
+
+    // Must have an active selection
+    const sel = screen.selection orelse return false;
+
+    // Must be at a prompt with cl= support
+    if (screen.semantic_prompt.click != .cl) return false;
+    if (!t.cursorIsAtPrompt()) return false;
+
+    // Calculate the deletion parameters
+    const del = screen.promptSelectionDelete(sel);
+    if (del.left_to_right == 0) return false;
+
+    // Determine arrow key sequences based on cursor key mode
+    const left_arrow = if (t.modes.get(.cursor_keys)) "\x1bOD" else "\x1b[D";
+    const right_arrow = if (t.modes.get(.cursor_keys)) "\x1bOC" else "\x1b[C";
+
+    if (del.use_kill_region) {
+        // === Kill-region mode ===
+        // 1. Move cursor to left bound of selection
+        for (0..del.to_left_bound.left) |_| {
+            self.queueIo(.{ .write_stable = left_arrow }, .locked);
+        }
+        for (0..del.to_left_bound.right) |_| {
+            self.queueIo(.{ .write_stable = right_arrow }, .locked);
+        }
+        // 2. Set mark (Ctrl+Space = \x00)
+        self.queueIo(.{ .write_stable = "\x00" }, .locked);
+        // 3. Move cursor to right bound of selection
+        for (0..del.left_to_right) |_| {
+            self.queueIo(.{ .write_stable = right_arrow }, .locked);
+        }
+        // 4. Trigger kill-region (\e[222~)
+        self.queueIo(.{ .write_stable = "\x1b[222~" }, .locked);
+    } else {
+        // === Backspace fallback mode ===
+        // 1. Move cursor to right bound of selection
+        for (0..del.to_left_bound.left) |_| {
+            self.queueIo(.{ .write_stable = left_arrow }, .locked);
+        }
+        for (0..del.to_left_bound.right) |_| {
+            self.queueIo(.{ .write_stable = right_arrow }, .locked);
+        }
+        for (0..del.left_to_right) |_| {
+            self.queueIo(.{ .write_stable = right_arrow }, .locked);
+        }
+        // 2. Send backspaces to delete
+        for (0..del.left_to_right) |_| {
+            self.queueIo(.{ .write_stable = "\x7f" }, .locked);
+        }
+    }
+
+    // If this was a printable character (not delete/backspace), send it
+    if (has_text and !is_delete) {
+        var data: termio.Message.WriteReq.Small.Array = undefined;
+        @memcpy(data[0..event.utf8.len], event.utf8);
+        self.queueIo(.{ .write_small = .{
+            .data = data,
+            .len = @intCast(event.utf8.len),
+        } }, .locked);
+    }
+
+    // Clear the selection
+    try self.setSelection(null);
+
+    return true;
 }
 
 fn maybePromptClick(self: *Surface) !bool {
